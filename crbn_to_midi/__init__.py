@@ -1,4 +1,5 @@
-"""A minimal structural editor for converting a CRBN input PDB file to a construct stable in isolation"""
+"""A minimal structural editor for converting a CRBN input PDB file to a
+construct stable in isolation."""
 
 import importlib.metadata
 
