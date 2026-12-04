@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=61.0", "setuptools_scm>=8", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "crbn-to-midi"
+description = "A minimal structural editor for converting a CRBN input PDB file to a construct stable in isolation"
+dynamic = ["version"]
+readme = "README.md"
+requires-python = ">=3.10"
+classifiers = ["Programming Language :: Python :: 3"]
+
+[project.scripts]
+crbn-to-midi = "crbn_to_midi._cli:main"
+
+[tool.setuptools]
+include-package-data = true
+
+[tool.setuptools.packages.find]
+include = ["crbn_to_midi*"]
+
+[tool.setuptools.package-data]
+"crbn_to_midi" = ["data/**/*"]
+
+[tool.setuptools_scm]
+
+[tool.ruff.lint]
+ignore = ["C901"]
+select = ["B","C","E","F","W","B9"]
+ignore-init-module-imports = true
+
+[tool.coverage.run]
+omit = ["**/tests/*"]
+
+[tool.coverage.report]
+exclude_lines = [
+    "@overload",
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if __name__ == .__main__.:",
+    "if TYPE_CHECKING:",
+    "if typing.TYPE_CHECKING:",
+]
