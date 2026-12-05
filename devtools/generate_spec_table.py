@@ -89,7 +89,9 @@ def read_midi(path: pathlib.Path) -> tuple[str, dict[int, str]]:
     """Return 8RQA's SEQRES, and its modelled residues keyed by author number.
 
     SEQRES is the construct as designed, including residues that were never
-    modelled; the second value is only what the crystal actually shows.
+    modelled; the second value is only what the crystal actually shows, as
+    ``{author residue number: one-letter code}``. Since 8RQA's author numbering
+    is canonical Q96SW2 numbering, those keys are canonical positions.
     """
     structure = gemmi.read_structure(str(path))
     structure.setup_entities()
@@ -106,42 +108,49 @@ def read_midi(path: pathlib.Path) -> tuple[str, dict[int, str]]:
     polymer = chains[0].get_polymer()
     seqres = gemmi.one_letter_code(structure.get_entity_of(polymer).full_sequence)
 
-    modelled: dict[int, str] = {}
+    modelled_by_position: dict[int, str] = {}
     for residue in polymer:
         number = residue.seqid.num
         if number is None:  # a polymer residue always carries one
             raise SystemExit(f"unnumbered residue {residue.name} in {path}")
         code = gemmi.find_tabulated_residue(residue.name).one_letter_code
-        modelled[number] = code.upper()
+        modelled_by_position[number] = code.upper()
 
-    return seqres.upper(), modelled
+    return seqres.upper(), modelled_by_position
 
 
-def find_substitutions(reference: str, modelled: dict[int, str]) -> dict[int, str]:
-    """Return {canonical position: target residue}.
+def find_substitutions(
+    reference: str, modelled_by_position: dict[int, str]
+) -> dict[int, str]:
+    """Return {canonical position: residue 8RQA has there instead}.
 
-    8RQA is numbered canonically, so this is a direct comparison. A wrongly
-    numbered input would show up immediately as hundreds of differences rather
-    than twelve.
+    8RQA is numbered canonically, so this is a direct comparison against the
+    reference at the same position. A wrongly numbered input would show up
+    immediately as hundreds of differences rather than twelve.
     """
     return {
-        pos: built
-        for pos, built in sorted(modelled.items())
-        if reference[pos - 1] != built
+        position: modelled
+        for position, modelled in sorted(modelled_by_position.items())
+        if reference[position - 1] != modelled
     }
 
 
-def atoms_to_delete(wild: str, target: str) -> tuple[str, ...]:
-    """Side-chain atoms of the wild-type residue that the target cannot keep.
+def atoms_to_delete(wild: str, mutant: str) -> tuple[str, ...]:
+    """Side-chain atoms of the wild-type residue that the mutant cannot keep.
+
+    ``wild`` is the canonical CRBN residue and ``mutant`` the residue 8RQA has
+    in its place, both as three-letter PDB names keying ``SIDE_CHAINS``, so
+    Q134E is called as ``atoms_to_delete("GLN", "GLU")`` and returns
+    ``("NE2",)``.
 
     A substitution renames the residue and removes these atoms; tleap rebuilds
-    the rest. PDB atom names are positional, so where the target uses the same
+    the rest. PDB atom names are positional, so where the mutant uses the same
     name the wild-type atom is already in the right place and its torsion is
     preserved for free. Q134E keeps the most on that basis: GLN and GLU share
     CB, CG, CD and OE1, so only NE2 goes.
 
     Atoms are listed outwards from CB and the walk stops at the first name the
-    target does not use, rather than keeping every shared name. That is what
+    mutant does not use, rather than keeping every shared name. That is what
     stops an atom being kept once its parent has gone: LEU and ILE both have a
     CD1, but LEU's hangs off CG and ILE's off CG1, so keeping LEU's CD1 while
     deleting CG would leave it bonded to nothing.
@@ -154,7 +163,7 @@ def atoms_to_delete(wild: str, target: str) -> tuple[str, ...]:
     twelve substitutions are pinned in the tests.
     """
     source = SIDE_CHAINS[wild]
-    allowed = set(SIDE_CHAINS[target])
+    allowed = SIDE_CHAINS[mutant]
 
     keep = []
     for atom in source:
@@ -170,6 +179,7 @@ def main() -> None:
     cache = pathlib.Path(__file__).parent / ".cache"
     cache.mkdir(exist_ok=True)
 
+    # CRBN canonical sequence - single letter codes
     reference = uniprot_sequence(cache / f"{UNIPROT_ACC}.fasta")
     if len(reference) != 442:
         raise SystemExit(
@@ -181,7 +191,7 @@ def main() -> None:
         if len(sys.argv) > 1
         else fetch(MIDI_URL, cache / f"{MIDI_PDB_ID}.cif")
     )
-    midi, modelled = read_midi(midi_path)
+    midi, modelled_by_position = read_midi(midi_path)  # MIDI sequence and numbering
     if len(midi) != 329:
         raise SystemExit(f"expected 329 residues in {MIDI_PDB_ID}, got {len(midi)}")
 
@@ -189,32 +199,32 @@ def main() -> None:
         if midi[position - 1] != residue:
             raise SystemExit(f"{MIDI_PDB_ID} SEQRES {position} is not {residue}")
 
-    substitutions = find_substitutions(reference, modelled)
+    substitutions = find_substitutions(reference, modelled_by_position)
     if len(substitutions) != 12:
         raise SystemExit(f"expected 12 substitutions, found {len(substitutions)}")
 
     unchecked = sorted(
         set(range(QC_WINDOW[0], QC_WINDOW[1] + 1))
-        - set(modelled)
+        - set(modelled_by_position)
         - set(range(DELETION[0], DELETION[1] + 1))
     )
 
     rows = []
-    for position, wild_one in enumerate(reference, start=1):
-        in_window = QC_WINDOW[0] <= position <= QC_WINDOW[1]
+    for crbn_pos, crbn_aa in enumerate(reference, start=1):
+        in_window = QC_WINDOW[0] <= crbn_pos <= QC_WINDOW[1]
         zone = "active" if in_window else "pass_through"
 
-        if DELETION[0] <= position <= DELETION[1]:
-            action, target, delete = "delete", "-", "-"
-        elif position in substitutions:
-            target = substitutions[position]
-            dropped = atoms_to_delete(three_letter(wild_one), three_letter(target))
+        if DELETION[0] <= crbn_pos <= DELETION[1]:
+            action, mutant_aa, delete_atoms = "delete", "-", "-"
+        elif crbn_pos in substitutions:
+            mutant_aa = substitutions[crbn_pos]
+            dropped = atoms_to_delete(three_letter(crbn_aa), three_letter(mutant_aa))
             action = "mutate"
-            delete = ",".join(dropped) if dropped else "-"
+            delete_atoms = ",".join(dropped) if dropped else "-"
         else:
-            action, target, delete = "unchanged", "-", "-"
+            action, mutant_aa, delete_atoms = "unchanged", "-", "-"
 
-        rows.append((position, wild_one, zone, action, target, delete))
+        rows.append((crbn_pos, crbn_aa, zone, action, mutant_aa, delete_atoms))
 
     out = root / "crbn_to_midi" / "data" / "crbn_spec.tsv"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -228,8 +238,8 @@ def main() -> None:
             f"# deletion: {DELETION[0]}-{DELETION[1]}   "
             f"qc window: {QC_WINDOW[0]}-{QC_WINDOW[1]}\n"
         )
-        handle.write("# generated by devtools/generate_spec_table.py - do not edit\n")
-        handle.write("crbn_pos\tcrbn_aa\tzone\taction\ttarget_aa\tdelete_atoms\n")
+        handle.write("# generated by devtools/generate_spec_table.py\n")
+        handle.write("crbn_pos\tcrbn_aa\tzone\taction\tmutant_aa\tdelete_atoms\n")
         for row in rows:
             handle.write("\t".join(str(field) for field in row) + "\n")
 
@@ -241,7 +251,7 @@ def main() -> None:
     print(f"wrote {out} ({len(rows)} rows)")
     print(f"wrote {fixture} ({len(midi)} residues)")
     print(
-        f"compared {len(modelled)} modelled residues; "
+        f"compared {len(modelled_by_position)} modelled residues; "
         f"{len(unchecked)} unmodelled in the window: {unchecked}"
     )
     print(
